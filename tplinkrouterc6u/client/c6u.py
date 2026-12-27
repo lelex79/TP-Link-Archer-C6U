@@ -48,7 +48,7 @@ class TplinkRequest:
         url = '{}/cgi-bin/luci/;stok={}/{}'.format(self.host, self._stok, path)
 
         headers = self._headers_request
-
+# AX73 V2 VPN client compatibility: use form-encoded requests.
         if isinstance(self, TplinkRouterV1_11) and path.startswith('admin/vpn?'):
             headers = {
                 **self._headers_request,
