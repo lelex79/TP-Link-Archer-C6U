@@ -47,10 +47,19 @@ class TplinkRequest:
             raise Exception('Not authorised')
         url = '{}/cgi-bin/luci/;stok={}/{}'.format(self.host, self._stok, path)
 
+        headers = self._headers_request
+
+        if isinstance(self, TplinkRouterV1_11) and path.startswith('admin/vpn?'):
+            headers = {
+                **self._headers_request,
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'Accept': 'application/json, text/plain, */*',
+            }
+
         response = post(
             url,
             data=self._prepare_data(data),
-            headers=self._headers_request,
+            headers=headers,
             cookies={'sysauth': self._sysauth},
             timeout=self.timeout,
             verify=self._verify_ssl,
@@ -1848,7 +1857,14 @@ class TplinkBaseRouter(AbstractRouter, TplinkRequest):
         """
         enable_data = self.request(self._url_vpn_client_enable, 'operation=read')
         server_data = self.request(self._url_vpn_client_server, 'operation=load')
-        device_data = self.request(self._url_vpn_client_user_list, 'operation=load')
+        device_operation = (
+            'read' if isinstance(self, TplinkRouterV1_11) else 'load'
+        )
+
+        device_data = self.request(
+            self._url_vpn_client_user_list,
+            f'operation={device_operation}'
+        )
 
         servers = []
         for item in self._as_list(server_data, 'list', 'VPN profiles'):
@@ -1924,7 +1940,10 @@ class TplinkBaseRouter(AbstractRouter, TplinkRequest):
 
     def set_vpn_client_device(self, mac: str, enable: bool) -> None:
         rows = self._as_list(
-            self.request(self._url_vpn_client_user_list, 'operation=load'),
+            self.request(
+                self._url_vpn_client_user_list,
+                'operation=read' if isinstance(self, TplinkRouterV1_11) else 'operation=load'
+            ),
             'list', 'VPN devices')
         for item in rows:
             if not isinstance(item, dict):
@@ -1935,6 +1954,25 @@ class TplinkBaseRouter(AbstractRouter, TplinkRequest):
             None)
         if target is None:
             raise ClientException('Device not found in VPN whitelist: {}'.format(mac))
+        if isinstance(self, TplinkRouterV1_11):
+            desired = 'on' if enable else 'off'
+
+            if target.get('access') == desired:
+                return
+
+            old = dict(target)
+            new = dict(target)
+            new['access'] = desired
+
+            payload = urlencode({
+                'operation': 'update',
+                'key': target['mac'],
+                'new': dumps(new),
+                'old': dumps(old),
+            })
+
+            self.request(self._url_vpn_client_user_list, payload)
+            return
         # The vpn_user_list update expects flat fields (as sent by the web UI),
         # not the old/new JSON envelope used by other LuCI forms.
         # urlencode turns a firmware null into the literal "None".
@@ -2048,6 +2086,11 @@ class TplinkRouterJson(TplinkBaseRouter):
         self._headers_request['Content-Type'] = 'application/json'
 
     def request(self, path: str, data: str, ignore_response: bool = False, ignore_errors: bool = False) -> dict | None:
+        if isinstance(self, TplinkRouterV1_11) and path.startswith('admin/vpn?'):
+            return TplinkRequest.request(
+                self, path, data, ignore_response, ignore_errors
+            )
+
         # BE805 wants a JSON body, not form-urlencoded, and `operation` in the query
         # for firmware/dhcp/vpn. Other keys stay in the body if already on the path.
         if isinstance(data, str) and '=' in data:
